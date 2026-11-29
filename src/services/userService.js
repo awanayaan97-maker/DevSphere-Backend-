@@ -8,6 +8,27 @@ const cloudinary = require("../Config/cloudinary");
 const Notification = require("../Models/NotificationSchema");
 const Follow = require("../Models/FollowSchema");
 
+
+function uploadToCloudinary(file, folder) {
+    return new Promise((resolve, reject) => {
+        const stream = cloudinary.uploader.upload_stream(
+            {
+                folder,
+                resource_type: "image"
+            },
+            (error, result) => {
+                if (error) {
+                    return reject(error);
+                }
+
+                resolve(result);
+            }
+        );
+
+        stream.end(file.buffer);
+    });
+}
+
 async function getUserService(userId) {
 
     const findUser = await User.aggregate([
@@ -308,17 +329,23 @@ async function updateUserService(userId, requestData, files) {
     delete updateData.currentPassword;
     delete updateData.newPassword;
 
+
     if (files?.profileImage) {
-        const profileImagePath = files.profileImage[0].path;
-        const cloudinaryResult = await cloudinary.uploader.upload(profileImagePath);
+        const cloudinaryResult = await uploadToCloudinary(
+            files.profileImage[0],
+            "devsphere/profiles"
+        );
         updateData.profileImage = cloudinaryResult.secure_url;
     }
 
     if (files?.coverImage) {
-        const coverImagePath = files.coverImage[0].path;
-        const cloudinaryResult = await cloudinary.uploader.upload(coverImagePath);
+        const cloudinaryResult = await uploadToCloudinary(
+            files.coverImage[0],
+            "devsphere/covers"
+        );
         updateData.coverImage = cloudinaryResult.secure_url;
     }
+
 
     const updatedUser = await User.findOneAndUpdate(
         { _id: userId },

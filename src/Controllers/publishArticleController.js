@@ -46,7 +46,7 @@ async function getArticleById(req, res, next) {
 
     try {
         const { id } = req.validated.params;
-        const loggedInUserId = req.user?.id;    
+        const loggedInUserId = req.user?.id;
         const article = await getArticleByIdService(id, loggedInUserId);
 
         return res.status(200).json(
@@ -109,27 +109,45 @@ async function publishArticle(req, res, next) {
 }
 
 async function articleImageUpload(req, res, next) {
+    const imageFile = req.file;
 
-    const imagePath = req.file?.path;
-
-    if (!imagePath) return res.status(400).json(new ApiResponse(400, "Image file is required"));
+    if (!imageFile?.buffer) {
+        return res.status(400).json(
+            new ApiResponse(400, "Image file is required")
+        );
+    }
 
     try {
+        const cloudinaryResult = await new Promise((resolve, reject) => {
+            const uploadStream = cloudinary.uploader.upload_stream(
+                {
+                    resource_type: "image",
+                },
+                (error, result) => {
+                    if (error) return reject(error);
+                    resolve(result);
+                }
+            );
 
-        const cloudinaryResult = await cloudinary.uploader.upload(imagePath);
+            uploadStream.end(imageFile.buffer);
+        });
 
-        const cloudinaryUrl = cloudinaryResult.secure_url
+        const cloudinaryUrl = cloudinaryResult?.secure_url;
 
-        if (cloudinaryUrl) return res.status(200).json(new ApiResponse(200, "file uploaded sucessfully", cloudinaryUrl))
+        if (cloudinaryUrl) {
+            return res.status(200).json(
+                new ApiResponse(
+                    200,
+                    "File uploaded successfully",
+                    cloudinaryUrl
+                )
+            );
+        }
 
-        else throw new ApiError(500, "Something went wrong")
-
+        throw new ApiError(500, "Something went wrong");
+    } catch (error) {
+        next(error);
     }
-
-    catch (error) {
-        next(error)
-    }
-
 }
 
 async function deleteArticle(req, res, next) {
@@ -163,8 +181,8 @@ async function exploreArticles(req, res, next) {
             new ApiResponse(200, "Explore articles fetched successfully", exploreArticles)
         );
 
-    } 
-    
+    }
+
     catch (error) {
         next(error);
     }

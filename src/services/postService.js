@@ -4,6 +4,25 @@ const cloudinary = require("../Config/cloudinary");
 const mongoose = require("mongoose");
 const ApiError = require("../utils/ApiError");
 
+function uploadToCloudinary(file) {
+    return new Promise((resolve, reject) => {
+        const uploadStream = cloudinary.uploader.upload_stream(
+            {
+                resource_type: "image",
+            },
+            (error, result) => {
+                if (error) {
+                    return reject(error);
+                }
+
+                resolve(result);
+            }
+        );
+
+        uploadStream.end(file.buffer);
+    });
+}
+
 async function createPostService(
     authorId,
     postId,
@@ -48,6 +67,7 @@ async function createPostService(
         }
 
         const oldImages = post.images || [];
+
         const oldImageIds = new Set(
             oldImages.map((image) => image._id.toString())
         );
@@ -72,9 +92,7 @@ async function createPostService(
         const newImages = [];
 
         for (const file of files || []) {
-            const uploaded = await cloudinary.uploader.upload(file.path, {
-                resource_type: "image",
-            });
+            const uploaded = await uploadToCloudinary(file);
 
             newImages.push({
                 url: uploaded.secure_url,
@@ -131,7 +149,7 @@ async function createPostService(
 
     if (files && files.length > 0) {
         for (const file of files) {
-            const cloudinaryResult = await cloudinary.uploader.upload(file.path);
+            const cloudinaryResult = await uploadToCloudinary(file);
 
             uploadedImages.push({
                 url: cloudinaryResult.secure_url,
@@ -156,7 +174,7 @@ async function createPostService(
 
     const newPost = {
         authorDetails: postAuthor,
-        ...createdPost._doc
+        ...createdPost._doc,
     };
 
     return newPost;

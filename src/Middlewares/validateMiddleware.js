@@ -2,7 +2,7 @@
 const ApiError = require("../utils/ApiError");
 
 const validateMiddleware = (schema) => (req, res, next) => {
-    
+
     const result = schema.safeParse({
         body: req.body,
         query: req.query,

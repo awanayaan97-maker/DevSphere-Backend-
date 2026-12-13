@@ -81,6 +81,14 @@ Mode: REVIEW. Review the code like a friendly senior developer.
 };
 
 
+const TITLE_RULES = `You generate short titles for chat conversations.
+Rules:
+- Maximum 4 words
+- Same language as the user's message (Urdu/Roman Urdu/English, jo bhi ho)
+- No quotes, no punctuation at the end, no emojis
+- Output ONLY the title, nothing else`
+
+
 function resolveMode(mode) {
 
     if (mode === undefined || mode === null || mode === "") return DEFAULT_MODE;
@@ -100,5 +108,6 @@ module.exports = {
     MAX_MESSAGE_LENGTH,
     resolveMode,
     buildSystemPrompt,
-    buildUserMessage
+    buildUserMessage,
+    TITLE_RULES
 };

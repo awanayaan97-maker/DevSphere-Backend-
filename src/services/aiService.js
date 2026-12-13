@@ -1,51 +1,192 @@
 
-const Groq = require("groq-sdk");
+const Conversation = require("../Models/ConversationSchema");
+const LLMResponse = require("../Models/LLMResponse");
+const UserQuery = require("../Models/UserQuerySchema");
+const { buildSystemPrompt, buildUserMessage, TITLE_RULES } = require("../Prompts/communityPrompts");
 const ApiError = require("../utils/ApiError");
+const createLLMContext = require("./contextService");
+const conversationSummaryService = require("./conversationSummaryService");
+const executeTransaction = require("./executeTransactionService");
+const invokeLLM = require("./llmInvokeService");
+const countsToken = require("./tokenizationService");
 
-const groq = new Groq({
-    apiKey: process.env.GROQ_API_KEY,
-    timeout: 30 * 1000,  
-    maxRetries: 1
-});
+function createNewChatPrompt(systemPrompt, message) {
 
-const MODEL = process.env.GROQ_MODEL;
+    const messages = [
+        {
+            role: 'system',
+            content: systemPrompt
+        },
 
+        {
+            role: 'user',
+            content: message
+        }
+    ]
+    return messages
+}
 
-async function generateAnswer({ system, messages, maxTokens = 1500 }) {
+async function newChatService(message, mode, userId, onChunk, onTitle, signal) {
 
-    if (!process.env.GROQ_API_KEY || !MODEL) {
-        throw new ApiError(500, "AI is not configured.");
-    }
+    const systemPrompt = buildSystemPrompt(mode);
+    const correctMessage = buildUserMessage(message);
+    const contentPrompt = createNewChatPrompt(systemPrompt, correctMessage);
+    const titlePrompt = createNewChatPrompt(TITLE_RULES, message);
+
+    const internalController = new AbortController();
+    const cancelGeneration = () => internalController.abort();
+
+    if (signal?.aborted) internalController.abort();
+    else signal?.addEventListener('abort', cancelGeneration, {
+        once: true
+    });
 
     try {
 
-        const completion = await groq.chat.completions.create({
-            model: MODEL,
-            temperature: 0.3,           
-            max_completion_tokens: maxTokens,
-            messages: [
-                { role: "system", content: system },
-                ...messages
-            ]
-        });
+        const [generateContent, generateTitle] = await Promise.all([
+            invokeLLM(contentPrompt, null, onChunk, true, internalController.signal),
+            invokeLLM(titlePrompt, null, null, false, internalController.signal).then((title) => {
+                onTitle(title)
+                return title
+            })
+        ]);
 
-        const text = completion.choices?.[0]?.message?.content?.trim();
+        const conversation = await executeTransaction(async (session) => {
 
-        if (!text) throw new ApiError(502, "AI returned an empty answer.");
+            const [newConversation] = await Conversation.create([{
+                title: generateTitle,
+                user: userId
+            }], { session });
 
-        return text;
+            await UserQuery.create([{
+                conversationId: newConversation._id,
+                user: userId,
+                query: message
+            }], { session });
 
-    } catch (error) {
+            await LLMResponse.create([{
+                conversationId: newConversation._id,
+                user: userId,
+                response: generateContent
+            }], { session });
 
-        if (error instanceof ApiError) throw error;
+            return newConversation;
+        })
 
-        if (error?.status === 429) {
-            throw new ApiError(429, "AI is busy right now. Please try again in a minute.");
-        }
+        return conversation._id
+    }
 
-        console.error("AI error:", error?.status, error?.message);
-        throw new ApiError(502, "AI service is unavailable. Please try again later.");
+    catch (error) {
+        internalController.abort()
+        throw error
+    }
+
+    finally {
+        signal?.removeEventListener('abort', cancelGeneration)
     }
 }
 
-module.exports = { generateAnswer };
+
+async function conversationChatService(conversationId, userId, message, mode, onChunk, signal) {
+
+    if (signal?.aborted) return;
+
+    const isValidConversation = await Conversation.findOne({
+        _id: conversationId,
+        user: userId
+    });
+
+    if (signal?.aborted) return;
+
+    if (!isValidConversation) {
+        throw new ApiError(404, "conversation not found");
+    }
+
+    const context = await createLLMContext(
+        conversationId,
+        userId,
+        message,
+        mode
+    );
+
+    if (signal?.aborted) return;
+
+    const countInputTokens = countsToken(context.context);
+
+    if (countInputTokens > 80000) {
+
+        await conversationSummaryService(
+            context.conversationHistory,
+            conversationId,
+            userId,
+            signal
+        );
+
+        if (signal?.aborted) return;
+
+        const updateContext = await createLLMContext(
+            conversationId,
+            userId,
+            message,
+            mode
+        );
+
+        if (signal?.aborted) return;
+
+        const response = await invokeLLM(
+            updateContext.context,
+            null,
+            onChunk,
+            true,
+            signal
+        );
+
+        if (signal?.aborted) return;
+
+        await executeTransaction(async (session) => {
+
+            await UserQuery.create([{
+                conversationId,
+                user: userId,
+                query: message
+            }], { session });
+
+            await LLMResponse.create([{
+                conversationId,
+                user: userId,
+                response
+            }], { session });
+
+        });
+
+        return;
+    }
+
+    const response = await invokeLLM(
+        context.context,
+        null,
+        onChunk,
+        true,
+        signal
+    );
+
+    if (signal?.aborted) return;
+
+    await executeTransaction(async (session) => {
+
+        await UserQuery.create([{
+            conversationId,
+            user: userId,
+            query: message
+        }], { session });
+
+        await LLMResponse.create([{
+            conversationId,
+            user: userId,
+            response
+        }], { session });
+
+    });
+}
+
+module.exports = { newChatService, conversationChatService }

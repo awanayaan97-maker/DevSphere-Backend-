@@ -1,5 +1,5 @@
 
-function errorMiddleware(err, req, res, next){
+function errorMiddleware(err, req, res, next) {
 
     const message = err.message || "Internal Server Error"
     const statusCode = err.statusCode || 500

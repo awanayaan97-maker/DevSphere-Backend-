@@ -28,25 +28,31 @@ async function createLLMContext(conversationId, userId, currentMessage, mode) {
     ].sort((a, b) => a.createdAt - b.createdAt);
 
     const systemPrompt = buildSystemPrompt(mode);
-    const context = [
-        {
-            role: 'system',
-            content: systemPrompt
-        },
+
+    const systemInstruction = conversationSummary
+        ? `${systemPrompt}\n\nConversation Summary:\n${conversationSummary.summary}`
+        : systemPrompt;
+
+    const contents = [
         ...conversationHistory.map(({ role, content }) => ({
-            role,
-            content
+            role: role === 'assistant' ? 'model' : 'user',
+            parts: [{ text: content }]
         })),
-        
+
         {
             role: 'user',
-            content: currentMessage
+            parts: [{ text: currentMessage }]
         }
     ];
 
-    if (conversationSummary) context.splice(1, 0, { role: 'system', content: conversationSummary })
+    const context = {
+        systemInstruction: {
+            parts: [{ text: systemInstruction }]
+        },
+        contents
+    };
 
-    return { context, conversationHistory }
+    return { context, conversationHistory };
 
 }
 

@@ -1,17 +1,8 @@
 
-const Groq = require('groq-sdk')
-
-const groq = new Groq({
-    apiKey: process.env.GROQ_API_KEY,
-    maxRetries: 2,
-    timeout: 60000
-})
-
 const llmConfig = {
-    model: process.env.GROQ_MODEL,
-    temperature: 0.2,
-    max_completion_tokens: 25000,
-    stream: true
+    model: process.env.GEMINI_MODEL,
+    temperature: 0.7,
+    maxOutputTokens: 8192
 }
 
-module.exports = { groq, llmConfig }
+module.exports = llmConfig

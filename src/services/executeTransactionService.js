@@ -7,14 +7,13 @@ async function executeTransaction(callback) {
 
     try {
 
-        await session.withTransaction(async () => {
-            return await callback(session)
-        })
-    }
+        return await session.withTransaction(async () => {
+            return await callback(session);
+        });
 
-    finally {
-        await session.endSession()
+    } finally {
+        await session.endSession();
     }
 }
 
-module.exports = executeTransaction
+module.exports = executeTransaction;

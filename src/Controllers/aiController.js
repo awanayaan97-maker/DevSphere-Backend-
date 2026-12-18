@@ -2,13 +2,15 @@
 // const mongoose = require("mongoose");
 // const PublishArticle = require("../Models/PublishArticleSchema");
 // const ApiError = require("../utils/ApiError");
-// const ApiResponse = require("../utils/ApiResponse");
 // const htmlToText = require("../utils/htmlToText");
 // const { generateAnswer } = require("../services/aiService");
 // const { buildSystemPrompt, getQuickPrompt } = require("../Prompts/articlePrompts");
 // const communityPrompts = require("../Prompts/communityPrompts");
 
-const { newChatService, conversationChatService } = require("../services/aiService");
+const genAI = require("../Config/geminiConfig");
+const { newChatService, conversationChatService, getConversationService, deleteConversationService, getConversationsService } = require("../services/aiService");
+const countsToken = require("../services/tokenizationService");
+const ApiResponse = require("../utils/ApiResponse");
 
 // const MAX_MESSAGE_LENGTH = 300;
 // const MAX_HISTORY = 6;
@@ -138,49 +140,105 @@ const { newChatService, conversationChatService } = require("../services/aiServi
 //     }
 // }
 
+async function testGemini(req, res) {
+    const { message } = req.body
+    const response = await genAI.models.generateContent({
+        model: "gemini-3.5-flash-lite",
+        contents: message
+    });
+
+    res.status(200).json(new ApiResponse(200, "sucess", response.text))
+}
+
 async function articleChat(req, res, next) {
     console.log('Every thing is fine');
 }
 
 async function newChat(req, res, next) {
 
+    const { message, mode } = req.validated.body;
+    const userId = req.user.id;
+
     const abortController = new AbortController();
     res.on('close', () => {
-        if (!res.writableEnded) abortController.abort()
-    })
+        if (!res.writableEnded) abortController.abort();
+    });
+
+    const sendEvent = (data) => {
+        if (!res.writableEnded && !abortController.signal.aborted) {
+            res.write(`data: ${JSON.stringify(data)}\n\n`);
+        }
+    };
 
     try {
 
-        const { message, mode } = req.validated.body
-        const userId = req.user.id;
+        const messageTokens = await countsToken(null, message);
+        if (messageTokens > 10000) throw new ApiError(400, "Message token limit exceeded");
 
-        res.setHeader('Content-Type', 'text/event-stream')
-        res.setHeader('Cache-Control', 'no-cache')
-        res.setHeader('Connection', 'keep-alive')
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+
+        res.flushHeaders();
 
         const result = await newChatService(
             message,
             mode,
             userId,
-            (chunk) => { res.write(`data: ${JSON.stringify({ type: 'content', content: chunk })} \n\n`) },
-            (title) => { res.write(`data:${JSON.stringify({ type: 'title', content: title })}\n\n`) },
+            (chunk) => {
+                sendEvent({
+                    type: 'content',
+                    content: chunk
+                });
+            },
+            (title) => {
+                sendEvent({
+                    type: 'title',
+                    content: title
+                });
+            },
             abortController.signal
         );
 
-        res.write(`data: ${JSON.stringify({ type: 'conversation', conversationId: result })}\n\n`)
-        res.write(`data: ${JSON.stringify({ type: 'done' })} \n\n`)
-        res.end()
+        if (abortController.signal.aborted) return;
+
+        sendEvent({
+            type: 'conversation',
+            conversationId: result
+        });
+
+        sendEvent({
+            type: 'done'
+        });
+
+        res.end();
     }
 
     catch (error) {
-        if (abortController.signal.aborted) return
-        if (res.headersSent) return res.end()
-        next(error)
-    }
 
+        console.error("New Chat Error:", error);
+
+        if (abortController.signal.aborted) return;
+
+        if (res.headersSent) {
+            sendEvent({
+                type: 'error',
+                message: error.message || 'Something went wrong.'
+            });
+
+            return res.end();
+        }
+
+        next(error);
+    }
 }
 
 async function conversationChat(req, res, next) {
+
+    const { message, mode } = req.validated.body
+    const { id } = req.validated.params
+    const userId = req.user.id
 
     const abortController = new AbortController();
     res.on('close', () => {
@@ -189,9 +247,8 @@ async function conversationChat(req, res, next) {
 
     try {
 
-        const { message, mode } = req.validated.body
-        const { id } = req.validated.params
-        const userId = req.user.id
+        const messageTokens = await countsToken(null, message)
+        if (messageTokens > 10000) throw new ApiError(400, "Message token limit exceeded");
 
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         await conversationChatService(
@@ -214,4 +271,68 @@ async function conversationChat(req, res, next) {
 
 }
 
-module.exports = { articleChat, newChat, conversationChat };
+async function getConversation(req, res, next) {
+
+    try {
+        const { id } = req.validated.params;
+        const userId = req.user.id;
+
+        const conversation = await getConversationService(
+            id,
+            userId
+        );
+
+        return res.status(200).json(
+            new ApiResponse(
+                200,
+                "Conversation fetched successfully",
+                conversation
+            )
+        );
+
+    } catch (error) {
+        next(error);
+    }
+};
+
+async function getConversations(req, res, next) {
+
+    try {
+        const userId = req.user.id;
+        const conversations = await getConversationsService(userId);
+
+        return res.status(200).json(
+            new ApiResponse(
+                200,
+                "Conversations fetched successfully",
+                conversations
+            )
+        );
+
+    } catch (error) {
+        next(error);
+    }
+};
+
+async function deleteConversation(req, res, next) {
+
+    try {
+        const { conversationId } = req.params;
+        const userId = req.user.id;
+
+        await deleteConversationService(conversationId, userId);
+
+        return res.status(200).json(
+            new ApiResponse(
+                200,
+                "Conversation deleted successfully",
+                null
+            )
+        );
+
+    } catch (error) {
+        next(error);
+    }
+};
+
+module.exports = { articleChat, newChat, conversationChat, getConversation, getConversations, deleteConversation, testGemini };

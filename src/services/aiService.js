@@ -1,5 +1,6 @@
 
 const Conversation = require("../Models/ConversationSchema");
+const ConversationSummary = require("../Models/ConversationSummarySchema");
 const LLMResponse = require("../Models/LLMResponse");
 const UserQuery = require("../Models/UserQuerySchema");
 const { buildSystemPrompt, buildUserMessage, TITLE_RULES } = require("../Prompts/communityPrompts");
@@ -7,31 +8,32 @@ const ApiError = require("../utils/ApiError");
 const createLLMContext = require("./contextService");
 const conversationSummaryService = require("./conversationSummaryService");
 const executeTransaction = require("./executeTransactionService");
+const reserveGlobalTokens = require("./globalTpmBucketService");
 const invokeLLM = require("./llmInvokeService");
 const countsToken = require("./tokenizationService");
 
+
 function createNewChatPrompt(systemPrompt, message) {
 
-    const messages = [
-        {
-            role: 'system',
-            content: systemPrompt
+    return {
+        systemInstruction: {
+            parts: [
+                { text: systemPrompt }
+            ]
         },
 
-        {
-            role: 'user',
-            content: message
-        }
-    ]
-    return messages
+        contents: [
+            {
+                role: 'user',
+                parts: [
+                    { text: message }
+                ]
+            }
+        ]
+    };
 }
 
 async function newChatService(message, mode, userId, onChunk, onTitle, signal) {
-
-    const systemPrompt = buildSystemPrompt(mode);
-    const correctMessage = buildUserMessage(message);
-    const contentPrompt = createNewChatPrompt(systemPrompt, correctMessage);
-    const titlePrompt = createNewChatPrompt(TITLE_RULES, message);
 
     const internalController = new AbortController();
     const cancelGeneration = () => internalController.abort();
@@ -41,11 +43,26 @@ async function newChatService(message, mode, userId, onChunk, onTitle, signal) {
         once: true
     });
 
+    const systemPrompt = buildSystemPrompt(mode);
+    const correctMessage = buildUserMessage(message);
+    const contentContext = createNewChatPrompt(systemPrompt, correctMessage);
+    const titleContext = createNewChatPrompt(TITLE_RULES, message);
+
     try {
 
+        const [contentTokens, titleTokens] = await Promise.all([
+            countsToken(contentContext),
+            countsToken(titleContext)
+        ]);
+
+        if (internalController.signal.aborted) return
+
+        const result = await reserveGlobalTokens(contentTokens + titleTokens);
+        if (!result.allowed) throw new ApiError(429, `AI service is busy. Please try again in ${result.remainingSeconds} seconds.`);
+
         const [generateContent, generateTitle] = await Promise.all([
-            invokeLLM(contentPrompt, null, onChunk, true, internalController.signal),
-            invokeLLM(titlePrompt, null, null, false, internalController.signal).then((title) => {
+            invokeLLM(contentContext, null, onChunk, true, internalController.signal),
+            invokeLLM(titleContext, null, null, false, internalController.signal).then((title) => {
                 onTitle(title)
                 return title
             })
@@ -86,7 +103,6 @@ async function newChatService(message, mode, userId, onChunk, onTitle, signal) {
     }
 }
 
-
 async function conversationChatService(conversationId, userId, message, mode, onChunk, signal) {
 
     if (signal?.aborted) return;
@@ -95,8 +111,6 @@ async function conversationChatService(conversationId, userId, message, mode, on
         _id: conversationId,
         user: userId
     });
-
-    if (signal?.aborted) return;
 
     if (!isValidConversation) {
         throw new ApiError(404, "conversation not found");
@@ -108,22 +122,19 @@ async function conversationChatService(conversationId, userId, message, mode, on
         message,
         mode
     );
+    
+    const queryTokens = await countsToken(context.context);
+    
+    if (queryTokens > 40000) {
 
-    if (signal?.aborted) return;
-
-    const countInputTokens = countsToken(context.context);
-
-    if (countInputTokens > 80000) {
-
-        await conversationSummaryService(
+        const summary = await conversationSummaryService(
             context.conversationHistory,
             conversationId,
             userId,
             signal
         );
 
-        if (signal?.aborted) return;
-
+        if (!summary || signal?.aborted) return;
         const updateContext = await createLLMContext(
             conversationId,
             userId,
@@ -131,7 +142,11 @@ async function conversationChatService(conversationId, userId, message, mode, on
             mode
         );
 
+        const contextTokens = await countsToken(updateContext.context);
+
         if (signal?.aborted) return;
+        const result = await reserveGlobalTokens(contextTokens);
+        if (!result.allowed) throw new ApiError(429, `AI service is busy. Please try again in ${result.remainingSeconds} seconds.`);
 
         const response = await invokeLLM(
             updateContext.context,
@@ -162,6 +177,10 @@ async function conversationChatService(conversationId, userId, message, mode, on
         return;
     }
 
+    if (signal?.aborted) return;
+    const result = await reserveGlobalTokens(queryTokens);
+    if (!result.allowed) throw new ApiError(429, `AI service is busy. Please try again in ${result.remainingSeconds} seconds.`);
+
     const response = await invokeLLM(
         context.context,
         null,
@@ -189,4 +208,95 @@ async function conversationChatService(conversationId, userId, message, mode, on
     });
 }
 
-module.exports = { newChatService, conversationChatService }
+async function getConversationService(conversationId, userId) {
+
+    const conversation = await Conversation.findOne({
+        _id: conversationId,
+        user: userId
+    }).select("title createdAt");
+
+    if (!conversation) {
+        throw new ApiError(404, "Conversation not found");
+    }
+
+    const [queries, responses] = await Promise.all([
+        UserQuery.find({
+            conversationId,
+            user: userId
+        }).select("query createdAt"),
+
+        LLMResponse.find({
+            conversationId,
+            user: userId
+        }).select("response createdAt")
+    ]);
+
+    const messages = [
+        ...queries.map((item) => ({
+            role: "user",
+            content: item.query,
+            createdAt: item.createdAt
+        })),
+
+        ...responses.map((item) => ({
+            role: "assistant",
+            content: item.response,
+            createdAt: item.createdAt
+        }))
+    ].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+
+    return {
+        conversation,
+        messages
+    };
+};
+
+async function getConversationsService(userId) {
+    const conversations = await Conversation.find({
+        user: userId
+    })
+        .select("_id title")
+        .sort({ updatedAt: -1 });
+
+    return conversations;
+};
+
+async function deleteConversationService(conversationId, userId) {
+
+    const conversation = await Conversation.findOne({
+        _id: conversationId,
+        user: userId
+    });
+
+    if (!conversation) {
+        throw new ApiError(404, "Conversation not found");
+    }
+
+    await executeTransaction(async (session) => {
+
+        await UserQuery.deleteMany(
+            { conversationId, user: userId },
+            { session }
+        );
+
+        await LLMResponse.deleteMany(
+            { conversationId, user: userId },
+            { session }
+        );
+
+        await ConversationSummary.deleteMany(
+            { conversationId, user: userId },
+            { session }
+        );
+
+        await Conversation.deleteOne(
+            { _id: conversationId, user: userId },
+            { session }
+        );
+
+    });
+
+    return true;
+};
+
+module.exports = { newChatService, conversationChatService, getConversationService, getConversationsService, deleteConversationService }

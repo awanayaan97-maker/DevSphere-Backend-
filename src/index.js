@@ -15,7 +15,7 @@ const http = require("http");
 const { Server } = require("socket.io");
 const jwt = require("jsonwebtoken");
 const mongoose = require("mongoose");
-const Redis = require("ioredis");
+const { redisPubClient, redisReady, redisSubClient } = require('./Config/redis');
 const { createAdapter } = require("@socket.io/redis-adapter");
 const cors = require("cors");
 const helmet = require("helmet");
@@ -75,43 +75,17 @@ const io = new Server(server, {
 });
 
 
-if (!process.env.REDIS_URL) {
-    throw new Error("REDIS_URL is missing in environment variables");
-}
-
-const redisPubClient = new Redis(process.env.REDIS_URL, {
-    lazyConnect: true,
-    maxRetriesPerRequest: null
-});
-
-const redisSubClient = redisPubClient.duplicate();
-
-redisPubClient.on("error", (error) => {
-    console.error("Redis Publisher Error:", error);
-});
-
-redisSubClient.on("error", (error) => {
-    console.error("Redis Subscriber Error:", error);
-});
-
-
-const redisReady = (async () => {
-    await Promise.all([
-        redisPubClient.connect(),
-        redisSubClient.connect()
-    ]);
-
+const redisAdapterReady = redisReady.then(() => {
     io.adapter(
         createAdapter(redisPubClient, redisSubClient)
     );
 
     console.log("Redis Adapter Connected Successfully");
-})();
-
+});
 
 io.use(async (socket, next) => {
     try {
-        await redisReady;
+        await redisAdapterReady;
         next();
     } catch (error) {
         next(new Error("Redis connection failed"));
@@ -150,7 +124,7 @@ app.use(async (req, res, next) => {
     try {
         await Promise.all([
             ensureDB(),
-            redisReady
+            redisAdapterReady
         ]);
 
         next();
@@ -182,7 +156,7 @@ async function startServer() {
     try {
         await Promise.all([
             ensureDB(),
-            redisReady
+            redisAdapterReady
         ]);
 
         server.listen(PORT, () => {

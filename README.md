@@ -149,22 +149,32 @@ src/
 
 ### AI-Powered Assistance
 
-DevSphere integrates Groq-powered AI assistance through two separate experiences.
-
-**Article AI Assistant**
-- Receives the current article's title and content.
-- Converts article HTML content into readable text.
-- Answers questions based on the article.
-- Supports quick actions and conversational history.
+DevSphere integrates Google Gemini through two separate AI experiences, each designed for a different use case.
 
 **Community AI Assistant**
-- Provides general-purpose programming assistance.
-- Supports four modes:
-  - Ask
-  - Explain
-  - Debug
-  - Review
-- Processes conversation history to maintain context.
+- Provides general-purpose programming assistance through Ask, Explain, Debug, and Review modes.
+- Streams responses to the client so users can see answers as they are generated.
+- Creates conversations with automatically generated titles.
+- Stores conversations and their user/assistant messages in MongoDB.
+- Supports conversation history retrieval and conversation deletion.
+- Builds context from previous messages and the selected assistant mode.
+- Summarizes older conversation history when the context exceeds the configured token threshold, while retaining the most recent messages.
+- Uses MongoDB transactions to keep related conversation and message writes consistent.
+- Supports request cancellation through AbortController.
+
+**Article AI Assistant**
+- Retrieves the selected public article and uses its title and content as context.
+- Converts article HTML into readable text before sending it to the model.
+- Supports custom questions and quick actions: summary, key points, simple explanation, practical example, prerequisites, and quiz.
+- Accepts recent conversation history to support follow-up questions.
+- Streams generated answers to the client.
+- Supports request cancellation and does not persist article-chat messages as community conversations.
+
+**AI Request Management**
+- Uses Gemini token counting before model requests.
+- Applies a shared Redis-backed AI request limit and a global tokens-per-minute reservation.
+- Uses configurable model settings, temperature, and maximum output tokens.
+- Keeps AI prompts organized separately for community chat, article assistance, and conversation summarization.
 
 ### Real-Time Notifications
 
@@ -233,7 +243,7 @@ The Redis adapter enables Socket.IO servers to communicate through Redis Pub/Sub
 | Authentication | JWT, bcrypt, Google OAuth |
 | Real-Time Communication | Socket.IO |
 | Redis Integration | ioredis, Socket.IO Redis Adapter |
-| AI Integration | Groq SDK |
+| AI Integration | Google Gemini API (@google/genai) |
 | File Uploads | Multer, Cloudinary |
 | Email Service | Nodemailer |
 | Validation | Zod |
@@ -272,7 +282,7 @@ Make sure you have installed:
 - Redis instance
 - Git
 
-You will also need the credentials for the external services you want to use, such as Cloudinary, Google OAuth, Groq, and your email provider.
+You will also need the credentials for the external services you want to use, such as Cloudinary, Google OAuth, Google Gemini, Redis, and your email provider.
 
 ### 1. Clone the Repository
 
@@ -314,8 +324,8 @@ CLOUDINARY_CLOUD_NAME=your_cloudinary_cloud_name
 GOOGLE_CLIENT_ID=your_google_client_id
 GOOGLE_CLIENT_SECRET=your_google_client_secret
 
-GROQ_API_KEY=your_groq_api_key
-GROQ_MODEL=your_groq_model
+GEMINI_API_KEY=your_gemini_api_key
+GEMINI_MODEL=your_gemini_model
 
 REDIS_URL=your_redis_connection_url
 
@@ -339,6 +349,8 @@ npm start
 ```
 
 The backend runs on port `3000` by default unless another port is configured.
+
+The AI assistants require a valid `GEMINI_API_KEY` and `GEMINI_MODEL`. Redis must also be configured for the shared AI request and token limits.
 
 ---
 

@@ -1,19 +1,19 @@
 
 const router = require("express").Router();
-const { articleChat, conversationChat, newChat, getConversation, deleteConversation, getConversations, testGemini } = require("../Controllers/aiController");
+const { conversationChat, newChat, getConversation, deleteConversation, getConversations, articleAiController } = require("../Controllers/aiController");
 const authMiddleware = require("../Middlewares/auhMiddleware");
 const globalAiRateLimiter = require("../Middlewares/globalRateLimiter");
 const { aiLimiter } = require("../Middlewares/rateLimiter");
 const validateMiddleware = require("../Middlewares/validateMiddleware");
-const { inputSchema, conversationSchema } = require("../Validators/aiValidation");
+const { inputSchema, conversationSchema, articleAiSchema } = require("../Validators/aiValidation");
 const { objectIdCheck } = require("../Validators/commonValidation");
 
 router.get("/conversations/:id", authMiddleware, validateMiddleware(objectIdCheck), getConversation);
 router.get("/conversations", authMiddleware, getConversations);
-router.post("/test", testGemini);
 
-router.post("/article-chat", authMiddleware, aiLimiter, articleChat);
 
+router.post("/article-ai/:id", authMiddleware, globalAiRateLimiter, validateMiddleware(articleAiSchema), articleAiController
+);
 router.post('/new', authMiddleware, validateMiddleware(inputSchema), globalAiRateLimiter, newChat);
 router.post("/community-chat/:id", authMiddleware, validateMiddleware(conversationSchema), globalAiRateLimiter, conversationChat);
 

@@ -8,7 +8,7 @@
 // const communityPrompts = require("../Prompts/communityPrompts");
 
 const genAI = require("../Config/geminiConfig");
-const { newChatService, conversationChatService, getConversationService, deleteConversationService, getConversationsService } = require("../services/aiService");
+const { newChatService, conversationChatService, getConversationService, deleteConversationService, getConversationsService, articleAiService } = require("../services/aiService");
 const countsToken = require("../services/tokenizationService");
 const ApiResponse = require("../utils/ApiResponse");
 
@@ -140,18 +140,47 @@ const ApiResponse = require("../utils/ApiResponse");
 //     }
 // }
 
-async function testGemini(req, res) {
-    const { message } = req.body
-    const response = await genAI.models.generateContent({
-        model: "gemini-3.5-flash-lite",
-        contents: message
+
+// async function articleChat(req, res, next) {
+//     console.log('Every thing is fine');
+// }
+
+
+async function articleAiController(req, res, next) {
+
+    const { query, history, option } = req.validated.body;
+    const { id } = req.validated.params;
+
+    const abortController = new AbortController();
+
+    res.on('close', () => {
+        if (!res.writableEnded) abortController.abort();
     });
 
-    res.status(200).json(new ApiResponse(200, "sucess", response.text))
-}
+    try {
 
-async function articleChat(req, res, next) {
-    console.log('Every thing is fine');
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+
+        await articleAiService(
+            id,
+            query,
+            history,
+            option,
+            (chunk) => res.write(chunk),
+            abortController.signal
+        );
+
+        res.end();
+    }
+
+    catch (error) {
+
+        if (abortController.signal.aborted) return;
+
+        if (!res.headersSent) return next(error);
+
+        res.end();
+    }
 }
 
 async function newChat(req, res, next) {
@@ -335,4 +364,4 @@ async function deleteConversation(req, res, next) {
     }
 };
 
-module.exports = { articleChat, newChat, conversationChat, getConversation, getConversations, deleteConversation, testGemini };
+module.exports = { articleAiController, newChat, conversationChat, getConversation, getConversations, deleteConversation };

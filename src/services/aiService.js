@@ -3,6 +3,7 @@ const Conversation = require("../Models/ConversationSchema");
 const ConversationSummary = require("../Models/ConversationSummarySchema");
 const LLMResponse = require("../Models/LLMResponse");
 const UserQuery = require("../Models/UserQuerySchema");
+const PublishArticle = require("../Models/PublishArticleSchema")
 const { buildSystemPrompt, buildUserMessage, TITLE_RULES } = require("../Prompts/communityPrompts");
 const ApiError = require("../utils/ApiError");
 const createLLMContext = require("./contextService");
@@ -11,6 +12,9 @@ const executeTransaction = require("./executeTransactionService");
 const reserveGlobalTokens = require("./globalTpmBucketService");
 const invokeLLM = require("./llmInvokeService");
 const countsToken = require("./tokenizationService");
+const htmlToText = require('../utils/htmlToText');
+const { getQuickPrompt, buildArticleSystemPrompt } = require("../Prompts/articlePrompts");
+
 
 
 function createNewChatPrompt(systemPrompt, message) {
@@ -122,9 +126,9 @@ async function conversationChatService(conversationId, userId, message, mode, on
         message,
         mode
     );
-    
+
     const queryTokens = await countsToken(context.context);
-    
+
     if (queryTokens > 40000) {
 
         const summary = await conversationSummaryService(
@@ -299,4 +303,101 @@ async function deleteConversationService(conversationId, userId) {
     return true;
 };
 
-module.exports = { newChatService, conversationChatService, getConversationService, getConversationsService, deleteConversationService }
+async function articleAiService(
+    articleId,
+    query,
+    history,
+    option,
+    onChunk,
+    signal
+) {
+
+    const article = await PublishArticle.findById(articleId)
+        .select("title content");
+
+    if (!article) {
+        throw new ApiError(404, "Article not found");
+    }
+
+    const articleText = htmlToText(article.content);
+
+    if (!articleText) {
+        throw new ApiError(400, "Article content is empty");
+    }
+
+    const quickPrompt = option ? getQuickPrompt(option) : null;
+    const currentQuery = quickPrompt || query;
+
+    if (!currentQuery?.trim()) {
+        throw new ApiError(400, "Query is required");
+    }
+
+    const systemPrompt = buildArticleSystemPrompt({
+        title: article.title,
+        text: articleText
+    });
+
+    const context = {
+
+        systemInstruction: {
+            parts: [
+                {
+                    text: systemPrompt
+                }
+            ]
+        },
+
+        contents: [
+
+            ...history.map((message) => ({
+                role: message.role,
+                parts: [
+                    {
+                        text: message.content
+                    }
+                ]
+            })),
+
+            {
+                role: "user",
+                parts: [
+                    {
+                        text: currentQuery
+                    }
+                ]
+            }
+
+        ]
+    };
+
+    const totalTokens = await countsToken(context);
+
+    if (signal?.aborted) {
+        throw new Error("Request aborted");
+    }
+
+    const reservation = await reserveGlobalTokens(totalTokens);
+
+    if (!reservation.allowed) {
+        throw new ApiError(
+            429,
+            `AI is busy. Please try again after ${Math.max(1, reservation.remainingSeconds)} seconds.`
+        );
+    }
+
+    if (signal?.aborted) {
+        throw new Error("Request aborted");
+    }
+
+    const response = await invokeLLM(
+        context,
+        null,
+        onChunk,
+        true,
+        signal
+    );
+
+    return response;
+}
+
+module.exports = { newChatService, conversationChatService, getConversationService, getConversationsService, deleteConversationService, articleAiService }

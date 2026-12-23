@@ -11,7 +11,7 @@ Developed with Node.js, Express, and MongoDB, the backend follows a modular arch
 
 The goal was to build more than basic CRUD APIs — to understand and implement how different backend systems work together in a real-world application.
 
- **Live Application:** https://devsphere-app.netlify.app/
+ **Live Application:** https://dev-sphere-frontend-two.vercel.app/
 
  **Live Backend:** https://dev-sphere-backend-six.vercel.app/
 
